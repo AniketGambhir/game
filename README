@@ -1,0 +1,11 @@
+Stackrise
+
+A one-tap HTML5 stacking game. Tap, click or press space to drop the sliding block onto the tower. Overhangs get sliced off, perfect drops build combos, and every ten floors the blocks change material: candy, glass, gold, neon and ice.
+
+Play
+
+Open index.html in any browser, or enable GitHub Pages (Settings → Pages → Deploy from branch → main / root) and play at https://aniketgambhir.github.io/game/.
+
+Built with
+
+Plain HTML, CSS and JavaScript on a canvas. No build step, no dependencies. Best score is saved in the browser with localStorage.
