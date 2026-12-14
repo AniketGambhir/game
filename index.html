@@ -1,0 +1,231 @@
+
+Index
+ · HTML
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stackrise</title>
+<meta name="claude:search" content="Stackrise is a one-tap HTML5 arcade game. Blocks slide across the screen and you tap to drop them onto a growing tower; anything that overhangs is sliced off. Perfect drops build combos and widen your tower, and every ten floors the blocks change material: candy, glass, gold, neon and ice. Similar to Stack or tower-building games. Best score is saved in your browser.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Unbounded:wght@500;800&family=Figtree:wght@500;700&display=swap">
+<style>
+:root{--ink:#fff7ee;--dim:rgba(255,247,238,.7);--panel:rgba(14,10,30,.62);box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);color-scheme:dark}
+:root:not([data-theme="light"]){--ink:#fff7ee}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+html,body{height:100%;margin:0;background:#120d24;overflow:hidden;font-family:Figtree,system-ui,sans-serif;color:var(--ink);-webkit-user-select:none;user-select:none;touch-action:manipulation}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#hud{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 18px);text-align:center;pointer-events:none}
+#score{font:800 clamp(56px,14vw,104px)/1 Unbounded,system-ui,sans-serif;letter-spacing:-.02em;text-shadow:0 4px 24px rgba(0,0,0,.35)}
+#best{font-weight:700;font-size:15px;color:var(--dim);margin-top:6px}
+#pop{position:fixed;left:0;right:0;top:34%;text-align:center;font:800 clamp(22px,6vw,34px) Unbounded,system-ui,sans-serif;opacity:0;pointer-events:none}
+#pop.go{animation:pop .7s ease-out}
+@keyframes pop{0%{opacity:0;transform:scale(.7)}20%{opacity:1;transform:scale(1.08)}100%{opacity:0;transform:translateY(-36px) scale(1)}}
+#card{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 9vh);transform:translateX(-50%);width:min(88vw,380px);background:var(--panel);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border-radius:20px;padding:22px 24px;text-align:center;pointer-events:none}
+#card h1{font:800 28px/1.1 Unbounded,system-ui,sans-serif;margin:0 0 10px}
+#card p{margin:0;font-size:16px;line-height:1.45;color:var(--dim)}
+#card .go{margin-top:14px;font-weight:700;color:var(--ink)}
+#card.hide{display:none}
+@media (prefers-reduced-motion:reduce){#pop.go{animation:none;opacity:1}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><div id="score">0</div><div id="best"></div></div>
+<div id="pop"></div>
+<div id="card"><h1 id="t">Stackrise</h1><p id="m">Tap to drop each block. Whatever hangs over gets sliced off, so line it up.</p><p class="go" id="g">Tap, click or press space to start</p></div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const $=id=>document.getElementById(id);
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+let W,H;
+function resize(){const d=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0)}
+addEventListener('resize',resize);resize();
+ 
+const BH=28;
+let best=0;try{best=+localStorage.getItem('stackrise-best')||0}catch(e){}
+let state='idle',stack=[],cur,dir,speed,score=0,combo=0,debris=[],rings=[],cam=0,shake=0,lockUntil=0,newBest=false;
+const baseW=()=>Math.min(W*.5,240);
+const baseY=()=>H*.74;
+ 
+function setBest(){$('best').textContent=best?'Best '+best:''}
+setBest();
+ 
+function spawn(){
+  const top=stack[stack.length-1];
+  dir=stack.length%2?1:-1;
+  const w=cur?cur.w:top.w;
+  cur={w:top.w,x:dir>0?-top.w*.4:W+top.w*.4-top.w,y:stack.length};
+}
+function reset(){
+  const w=baseW();
+  stack=[{x:W/2-w/2,w,y:0}];
+  score=0;combo=0;debris=[];rings=[];cam=0;shake=0;speed=2.3;newBest=false;cur=null;
+  $('score').textContent='0';
+  spawn();state='play';
+  $('card').classList.add('hide');
+}
+let ac;
+function beep(n,bad){
+  try{
+    ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+    const o=ac.createOscillator(),g=ac.createGain();
+    o.type=bad?'sawtooth':'triangle';
+    o.frequency.value=bad?110:330*Math.pow(1.0595,Math.min(n,14)*2);
+    g.gain.setValueAtTime(.18,ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+(bad?.4:.18));
+    o.connect(g);g.connect(ac.destination);o.start();o.stop(ac.currentTime+(bad?.4:.18));
+  }catch(e){}
+}
+function say(txt,color){
+  const p=$('pop');p.textContent=txt;p.style.color=color;
+  p.classList.remove('go');void p.offsetWidth;p.classList.add('go');
+}
+const hue=y=>(335+y*9)%360;
+const TIERS=['Candy','Glass','Gold','Neon','Ice'],TH=[215,275,28,310,195];
+const tierOf=y=>Math.floor(y/10)%5;
+let bgH=215,sparks=[],stars=Array.from({length:70},()=>({x:Math.random(),y:Math.random(),r:Math.random()*1.6+.4,p:Math.random()*6}));
+ 
+function drop(){
+  const top=stack[stack.length-1];
+  const l=Math.max(cur.x,top.x),r=Math.min(cur.x+cur.w,top.x+top.w),ow=r-l;
+  const h=hue(cur.y);
+  if(ow<=0){
+    debris.push({x:cur.x,w:cur.w,y:cur.y,py:0,vy:0,vx:dir*1.5,rot:0,vr:dir*.03,h});
+    end();return;
+  }
+  if(Math.abs(cur.x-top.x)<=5){
+    combo++;
+    cur.x=top.x;cur.w=top.w;
+    if(combo>=3){const g=Math.min(10,baseW()-cur.w);cur.x-=g/2;cur.w+=g}
+    rings.push({x:cur.x+cur.w/2,y:cur.y,w:cur.w,a:1,h});
+    for(let i=0;i<16;i++)sparks.push({x:cur.x+Math.random()*cur.w,y:sy(cur.y),vx:(Math.random()-.5)*5,vy:-Math.random()*4-1,a:1,h});
+    say(combo>=3?'Perfect ×'+combo:'Perfect','hsl('+h+' 90% 75%)');
+    beep(combo);
+  }else{
+    combo=0;
+    if(cur.x<l)debris.push({x:cur.x,w:l-cur.x,y:cur.y,py:0,vy:0,vx:-1.2,rot:0,vr:-.03,h});
+    if(cur.x+cur.w>r)debris.push({x:r,w:cur.x+cur.w-r,y:cur.y,py:0,vy:0,vx:1.2,rot:0,vr:.03,h});
+    cur.x=l;cur.w=ow;
+    beep(0);
+  }
+  stack.push({x:cur.x,w:cur.w,y:cur.y});
+  score++;$('score').textContent=score;
+  if(score%10===0)say(TIERS[tierOf(score)]+' blocks','hsl('+TH[tierOf(score)]+' 90% 75%)');
+  speed=Math.min(2.3+score*.075,8);
+  spawn();
+}
+function end(){
+  state='over';cur=null;shake=calm?0:14;beep(0,true);
+  if(score>best){best=score;newBest=score>0;try{localStorage.setItem('stackrise-best',String(best))}catch(e){}}
+  setBest();
+  lockUntil=performance.now()+450;
+  $('t').textContent=newBest?'New best: '+score:'Tower: '+score;
+  $('m').textContent=score<5?'Aim for the center of the block below. Perfect drops keep you wide.':'Chain three perfect drops in a row and your tower widens again.';
+  $('g').textContent='Tap to rebuild';
+  $('card').classList.remove('hide');
+}
+function act(e){
+  if(e&&e.preventDefault)e.preventDefault();
+  if(state==='play')drop();
+  else if(performance.now()>lockUntil)reset();
+}
+cv.addEventListener('pointerdown',act);
+$('card').addEventListener('pointerdown',act);
+addEventListener('keydown',e=>{if(e.code==='Space'||e.code==='Enter'){if(!e.repeat)act(e)}});
+ 
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(2,(now-last)/16.67);last=now;
+  if(state==='play'&&cur){
+    cur.x+=dir*speed*dt;
+    const m=cur.w*.4;
+    if(cur.x<-m){cur.x=-m;dir=1}
+    if(cur.x+cur.w>W+m){cur.x=W+m-cur.w;dir=-1}
+  }
+  const camT=Math.max(0,(stack.length-5)*BH);
+  cam+=(camT-cam)*.08*dt;
+  for(const d of debris){d.vy+=.55*dt;d.py+=d.vy*dt;d.x+=d.vx*dt;d.rot+=d.vr*dt}
+  debris=debris.filter(d=>d.py<H);
+  for(const r of rings){r.a-=.035*dt}
+  for(const p of sparks){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=.15*dt;p.a-=.03*dt}
+  sparks=sparks.filter(p=>p.a>0);
+  rings=rings.filter(r=>r.a>0);
+  shake*=Math.pow(.88,dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+const sy=y=>baseY()+cam-y*BH;
+function block(x,y,w,h,py,rot){
+  ctx.save();
+  const yy=sy(y)+(py||0);
+  if(rot){ctx.translate(x+w/2,yy+BH/2);ctx.rotate(rot);ctx.translate(-(x+w/2),-(yy+BH/2))}
+  const t=tierOf(y);
+  if(t===1){
+    ctx.fillStyle='hsla('+h+',85%,72%,.42)';ctx.fillRect(x,yy,w,BH);
+    ctx.fillStyle='hsla(0,0%,100%,.35)';ctx.beginPath();ctx.moveTo(x+w*.12,yy+BH);ctx.lineTo(x+w*.3,yy);ctx.lineTo(x+w*.42,yy);ctx.lineTo(x+w*.24,yy+BH);ctx.fill();
+    ctx.strokeStyle='hsla(0,0%,100%,.8)';ctx.lineWidth=1.5;ctx.strokeRect(x+.75,yy+.75,w-1.5,BH-1.5);
+  }else if(t===2){
+    const gd=ctx.createLinearGradient(0,yy,0,yy+BH);gd.addColorStop(0,'#fff0a6');gd.addColorStop(.45,'#e6b030');gd.addColorStop(1,'#8c5a10');
+    ctx.fillStyle=gd;ctx.fillRect(x,yy,w,BH);
+    ctx.fillStyle='rgba(255,255,255,.55)';ctx.fillRect(x,yy,w,2);
+    ctx.fillStyle='rgba(60,30,0,.35)';ctx.fillRect(x,yy+BH-3,w,3);
+  }else if(t===3){
+    ctx.shadowColor='hsl('+h+' 100% 60%)';ctx.shadowBlur=16;
+    ctx.fillStyle='hsl('+h+' 40% 9%)';ctx.fillRect(x,yy,w,BH);
+    ctx.strokeStyle='hsl('+h+' 100% 65%)';ctx.lineWidth=2.5;ctx.strokeRect(x+1.25,yy+1.25,w-2.5,BH-2.5);
+  }else if(t===4){
+    const gd=ctx.createLinearGradient(0,yy,0,yy+BH);gd.addColorStop(0,'#f2fdff');gd.addColorStop(1,'#78c4ee');
+    ctx.fillStyle=gd;ctx.fillRect(x,yy,w,BH);
+    ctx.strokeStyle='rgba(255,255,255,.85)';ctx.lineWidth=1.2;ctx.beginPath();ctx.moveTo(x+w*.55,yy);ctx.lineTo(x+w*.5,yy+BH*.5);ctx.lineTo(x+w*.6,yy+BH);ctx.stroke();
+    ctx.fillStyle='rgba(30,90,140,.25)';ctx.fillRect(x,yy+BH-4,w,4);
+  }else{
+    ctx.fillStyle='hsl('+h+' 78% 60%)';ctx.fillRect(x,yy,w,BH);
+    ctx.fillStyle='hsla(0,0%,100%,.28)';ctx.fillRect(x,yy,w,5);
+    ctx.fillStyle='hsla('+h+',60%,20%,.35)';ctx.fillRect(x,yy+BH-4,w,4);
+  }
+  ctx.restore();
+}
+function draw(){
+  bgH+=(TH[tierOf(score)]-bgH)*.02;const bh=bgH;
+  const g=ctx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,'hsl('+bh+' 50% 10%)');
+  g.addColorStop(1,'hsl('+((bh+45)%360)+' 55% 24%)');
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  const tm=performance.now()/700;
+  for(const s of stars){ctx.fillStyle='rgba(255,247,238,'+(.25+.35*Math.sin(tm+s.p))+')';ctx.fillRect(s.x*W,(s.y*H+cam*.15)%H,s.r,s.r)}
+  ctx.save();
+  if(shake>.3)ctx.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+  // ground glow under the tower
+  const gy=sy(0)+BH;
+  if(gy<H+BH){ctx.fillStyle='hsl('+bh+' 40% 8%)';ctx.fillRect(0,gy,W,H-gy+BH)}
+  // guide lines from top block
+  const top=stack[stack.length-1];
+  if(state==='play'&&top){
+    ctx.strokeStyle='rgba(255,247,238,.16)';ctx.setLineDash([4,6]);ctx.lineWidth=1.5;
+    ctx.beginPath();
+    ctx.moveTo(top.x,sy(top.y));ctx.lineTo(top.x,0);
+    ctx.moveTo(top.x+top.w,sy(top.y));ctx.lineTo(top.x+top.w,0);
+    ctx.stroke();ctx.setLineDash([]);
+  }
+  for(const b of stack){
+    if(sy(b.y)<-BH||sy(b.y)>H+BH)continue;
+    block(b.x,b.y,b.w,hue(b.y));
+  }
+  for(const r of rings){
+    ctx.strokeStyle='hsla('+r.h+',90%,80%,'+r.a+')';ctx.lineWidth=3;
+    const e=(1-r.a)*26;
+    ctx.strokeRect(r.x-r.w/2-e,sy(r.y)-e,r.w+e*2,BH+e*2);
+  }
+  if(cur)block(cur.x,cur.y,cur.w,hue(cur.y));
+  for(const d of debris)block(d.x,d.y,d.w,d.h,d.py,d.rot);
+  for(const p of sparks){ctx.fillStyle='hsla('+p.h+',100%,78%,'+p.a+')';ctx.fillRect(p.x-2,p.y-2,4,4)}
+  ctx.restore();
+}
+requestAnimationFrame(frame);
+// idle backdrop: a small starter tower
+(function(){const w=baseW();stack=[{x:W/2-w/2,w,y:0}]})();
+</script>
+</body>
+</html>
+ 
